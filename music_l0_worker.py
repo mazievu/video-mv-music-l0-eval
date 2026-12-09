@@ -1,5 +1,5 @@
 """
-Prebuilt Runpod Serverless Music L0 Eval Worker (v1 Docker Image)
+Prebuilt Runpod Serverless Music L0 Eval Worker (v2 Docker Image: audio decoded once per song)
 All dependencies, repos (/opt/l0-repos), and HF checkpoints (/opt/hf) are baked
 into the image. Loads all 3 models into CUDA VRAM on startup in ~6-10 seconds.
 
@@ -33,6 +33,7 @@ import torch
 MUQ_DIR = "/opt/l0-repos/MuQ-Eval"
 M2E_DIR = "/opt/l0-repos/Music2Emotion"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+IMAGE = os.environ.get("IMAGE_TAG", "ghcr.io/mazievu/video-mv-music-l0-eval:v2")
 
 BOOT_ERRORS: dict[str, str] = {}
 MUQ_MODEL = None
@@ -99,11 +100,11 @@ print(
 )
 
 
-def eval_muq(audio_path: str) -> dict:
+def eval_muq(y: np.ndarray) -> dict:
+    """`y` = the 24 kHz mono decode already made in score_single_item (was decoded twice before v2)."""
     t0 = time.time()
     target_sr = 24000
     win_samples = target_sr * 10
-    y, _ = librosa.load(audio_path, sr=target_sr, mono=True)
     dur = len(y) / target_sr
     fracs = [0.10, 0.26, 0.42, 0.58, 0.74, 0.90] if dur > 15.0 else [0.5]
     seg_scores = []
@@ -195,7 +196,7 @@ def score_single_item(inp: dict) -> dict:
         muq_res = abx_res = m2e_res = None
         if MUQ_MODEL is not None:
             try:
-                muq_res = eval_muq(str(raw_path))
+                muq_res = eval_muq(y_pcm)
             except Exception as exc:
                 errors["muq_eval"] = f"{type(exc).__name__}: {exc}"
         if ABX_PRED is not None:
@@ -224,7 +225,7 @@ def score_single_item(inp: dict) -> dict:
         return {
             "song_id": song_id,
             "stage": "L0_SERVERLESS_BLIND",
-            "image": "ghcr.io/mazievu/video-mv-music-l0-eval:v1",
+            "image": IMAGE,
             "device": DEVICE,
             "load_s": LOAD_S,
             "total_s": round(time.time() - t_req, 2),
@@ -240,7 +241,7 @@ def handler(job: dict) -> dict:
     inp = job.get("input") or {}
     if inp.get("diag"):
         return {
-            "image": "ghcr.io/mazievu/video-mv-music-l0-eval:v1",
+            "image": IMAGE,
             "device": DEVICE,
             "load_s": LOAD_S,
             "ready": {
@@ -256,7 +257,7 @@ def handler(job: dict) -> dict:
         results = [score_single_item(item) for item in items]
         return {
             "stage": "L0_SERVERLESS_BATCH",
-            "image": "ghcr.io/mazievu/video-mv-music-l0-eval:v1",
+            "image": IMAGE,
             "device": DEVICE,
             "load_s": LOAD_S,
             "count": len(results),
